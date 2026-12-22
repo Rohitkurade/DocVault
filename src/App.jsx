@@ -1,26 +1,41 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarClock,
+  FolderLock,
   HardDrive,
-  RotateCcw,
+  Loader2,
+  LogOut,
+  ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {
   CATEGORIES,
-  INITIAL_DOCUMENTS,
   INITIAL_NOTIFICATIONS,
 } from './data/mockData';
 import {
+  clearAllDocuments,
   deleteDocumentRecord,
   getDocumentFileBlob,
   initAndLoadDocuments,
-  resetSeedDocuments,
   saveDocumentRecord,
   updateDocumentRecord,
 } from './utils/db';
+import {
+  fetchCurrentUser,
+  loginUser,
+  logoutUser,
+  registerUser,
+} from './utils/authApi';
 import { triggerBlobDownload } from './utils/fileHelpers';
+import {
+  cleanVoiceQuery,
+  getSpeechRecognitionConstructor,
+  mapVoiceErrorMessage,
+} from './utils/voiceSearch';
+import AuthPage from './components/AuthPage';
 import Header from './components/Header';
 import OverviewSection from './components/OverviewSection';
 import CategoriesSection from './components/CategoriesSection';
@@ -30,7 +45,48 @@ import UploadModal from './components/UploadModal';
 import DocumentModal from './components/DocumentModal';
 import ConfirmDeleteModal from './components/ConfirmDeleteModal';
 
+const TAB_TO_PATH = {
+  home: '/dashboard',
+  folders: '/documents',
+  vault: '/reminders',
+  profile: '/profile',
+};
+
+function getTabFromPath(pathname) {
+  if (pathname === '/documents') return 'folders';
+  if (pathname === '/reminders') return 'vault';
+  if (pathname === '/profile') return 'profile';
+  return 'home';
+}
+
+function getAuthModeFromPath(pathname) {
+  return pathname === '/register' ? 'register' : 'login';
+}
+
+function isProtectedPath(pathname) {
+  return (
+    pathname === '/dashboard' ||
+    pathname === '/documents' ||
+    pathname === '/reminders' ||
+    pathname === '/profile'
+  );
+}
+
+function docMatchesSearch(doc, rawQuery) {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = `${doc.name} ${doc.category} ${doc.fileType || 'PDF'} ${doc.summary || ''}`.toLowerCase();
+  return haystack.includes(q);
+}
+
 export default function App() {
+  const [authStatus, setAuthStatus] = useState('checking'); // 'checking' | 'authenticated' | 'unauthenticated'
+  const [currentUser, setCurrentUser] = useState(null);
+  const [authMode, setAuthMode] = useState(() =>
+    getAuthModeFromPath(window.location.pathname)
+  );
+  const [authNotice, setAuthNotice] = useState('');
+
   const [documents, setDocuments] = useState([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(true);
   const [storageError, setStorageError] = useState('');
@@ -45,15 +101,30 @@ export default function App() {
   const [showAllCategories, setShowAllCategories] = useState(false);
   const [showAllDocuments, setShowAllDocuments] = useState(false);
 
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, setActiveTab] = useState(() =>
+    getTabFromPath(window.location.pathname)
+  );
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [activeDocument, setActiveDocument] = useState(null);
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
 
   const toastTimerRef = useRef(null);
-  const micTimerRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const documentsRef = useRef(documents);
+
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      recognitionRef.current?.abort();
+    };
+  }, []);
 
   const showToast = (message) => {
     setToastMessage(message);
@@ -61,26 +132,171 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToastMessage(''), 2800);
   };
 
-  const loadVaultDocuments = async () => {
+  const navigatePath = useCallback((path, replace = false) => {
+    if (window.location.pathname === path) return;
+    if (replace) {
+      window.history.replaceState(null, '', path);
+    } else {
+      window.history.pushState(null, '', path);
+    }
+  }, []);
+
+  const redirectToLogin = useCallback(
+    (notice = '') => {
+      setCurrentUser(null);
+      setAuthStatus('unauthenticated');
+      setAuthMode('login');
+      setAuthNotice(notice);
+      setUploadModalOpen(false);
+      setActiveDocument(null);
+      setPendingDeleteDoc(null);
+      navigatePath('/login', true);
+    },
+    [navigatePath]
+  );
+
+  // Verify active cookie session on initial load
+  useEffect(() => {
+    let active = true;
+    const initialPath = window.location.pathname;
+
+    async function checkSession() {
+      try {
+        const data = await fetchCurrentUser();
+        if (!active) return;
+
+        if (data?.user) {
+          setCurrentUser(data.user);
+          setAuthStatus('authenticated');
+          setAuthNotice('');
+
+          if (initialPath === '/login' || initialPath === '/register' || initialPath === '/') {
+            setActiveTab('home');
+            navigatePath('/dashboard', true);
+          } else {
+            setActiveTab(getTabFromPath(initialPath));
+          }
+          return;
+        }
+      } catch {
+        // Fall through to unauthenticated redirect
+      }
+
+      if (!active) return;
+      setCurrentUser(null);
+      setAuthStatus('unauthenticated');
+
+      if (initialPath === '/register') {
+        setAuthMode('register');
+        setAuthNotice('');
+      } else {
+        setAuthMode('login');
+        if (isProtectedPath(initialPath)) {
+          setAuthNotice('Please sign in to access your DocVault dashboard.');
+        }
+        navigatePath('/login', true);
+      }
+    }
+
+    checkSession();
+    return () => {
+      active = false;
+    };
+  }, [navigatePath]);
+
+  // Keep browser Back/Forward navigation aligned with protected routes
+  useEffect(() => {
+    const handlePopState = () => {
+      const path = window.location.pathname;
+      if (authStatus === 'unauthenticated') {
+        if (path === '/register') {
+          setAuthMode('register');
+        } else {
+          if (isProtectedPath(path)) {
+            setAuthNotice('Please sign in to access your DocVault dashboard.');
+          }
+          setAuthMode('login');
+          navigatePath('/login', true);
+        }
+      } else if (authStatus === 'authenticated') {
+        if (path === '/login' || path === '/register' || path === '/') {
+          setActiveTab('home');
+          navigatePath('/dashboard', true);
+        } else {
+          setActiveTab(getTabFromPath(path));
+        }
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [authStatus, navigatePath]);
+
+  const loadVaultDocuments = useCallback(async () => {
     setIsLoadingDocs(true);
     setStorageError('');
     try {
-      const loaded = await initAndLoadDocuments(INITIAL_DOCUMENTS);
+      const loaded = await initAndLoadDocuments();
       setDocuments(loaded);
     } catch (err) {
       setStorageError(
         err?.message ||
           'Unable to access local IndexedDB storage. Falling back to session memory.'
       );
-      setDocuments(INITIAL_DOCUMENTS);
+      setDocuments([]);
     } finally {
       setIsLoadingDocs(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadVaultDocuments();
-  }, []);
+    if (authStatus === 'authenticated') {
+      loadVaultDocuments();
+    }
+  }, [authStatus, loadVaultDocuments]);
+
+  const handleSelectTab = (tabId) => {
+    setActiveTab(tabId);
+    const targetPath = TAB_TO_PATH[tabId] || '/dashboard';
+    navigatePath(targetPath);
+  };
+
+  const handleSwitchAuthMode = (nextMode) => {
+    setAuthMode(nextMode);
+    setAuthNotice('');
+    navigatePath(nextMode === 'register' ? '/register' : '/login');
+  };
+
+  const handleAuthSubmit = async (mode, payload) => {
+    const data =
+      mode === 'register'
+        ? await registerUser(payload)
+        : await loginUser(payload);
+
+    setCurrentUser(data.user);
+    setAuthStatus('authenticated');
+    setAuthNotice('');
+    setActiveTab('home');
+    navigatePath('/dashboard', true);
+    showToast(
+      mode === 'register'
+        ? `Welcome to DocVault, ${data.user.name}!`
+        : `Signed in as ${data.user.name}`
+    );
+  };
+
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
+      await logoutUser();
+    } catch {
+      // Clear local session state even if network hiccups
+    } finally {
+      setIsLoggingOut(false);
+      redirectToLogin('You have been signed out.');
+    }
+  };
 
   const metrics = useMemo(() => {
     const totalCount = documents.length;
@@ -115,11 +331,7 @@ export default function App() {
       if (overviewFilter === 'organized' && !doc.organized) return false;
       if (overviewFilter === 'expiring' && !doc.expiringSoon) return false;
 
-      if (q) {
-        const haystack = `${doc.name} ${doc.category} ${doc.fileType || 'PDF'} ${doc.summary || ''}`.toLowerCase();
-        return haystack.includes(q);
-      }
-      return true;
+      return docMatchesSearch(doc, q);
     });
   }, [documents, searchQuery, selectedCategory, overviewFilter]);
 
@@ -156,7 +368,7 @@ export default function App() {
   };
 
   const handleSelectOverviewFilter = (filterId) => {
-    setActiveTab('home');
+    handleSelectTab('home');
     if (filterId === 'storage') {
       setOverviewFilter(null);
       showToast(
@@ -167,7 +379,7 @@ export default function App() {
     if (filterId === 'all') {
       setOverviewFilter(null);
       setSelectedCategory(null);
-      setActiveTab('folders');
+      handleSelectTab('folders');
       return;
     }
     setSelectedCategory(null);
@@ -202,19 +414,76 @@ export default function App() {
 
   const handleMicClick = () => {
     if (isListening) {
+      recognitionRef.current?.stop();
       setIsListening(false);
-      if (micTimerRef.current) clearTimeout(micTimerRef.current);
       return;
     }
-    setIsListening(true);
-    showToast('Voice search placeholder active');
-    micTimerRef.current = setTimeout(() => {
-      setIsListening(false);
-      setSearchQuery('Insurance');
-      setAiResponse(
-        'Voice placeholder applied: filtering documents matching "Insurance".'
+
+    const SpeechRecognition = getSpeechRecognitionConstructor();
+    if (!SpeechRecognition) {
+      showToast(
+        'Voice search is not supported in this browser. Try Chrome or Edge.'
       );
-    }, 1200);
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'en-US';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = (event) => {
+      let transcript = '';
+      let isFinal = false;
+      for (let i = 0; i < event.results.length; i += 1) {
+        transcript += event.results[i][0].transcript;
+        if (event.results[i].isFinal) isFinal = true;
+      }
+
+      const cleaned = cleanVoiceQuery(transcript);
+      if (!cleaned) return;
+
+      setSearchQuery(cleaned);
+
+      if (isFinal) {
+        const matched = documentsRef.current.filter((doc) =>
+          docMatchesSearch(doc, cleaned)
+        );
+        if (matched.length > 0) {
+          setAiResponse(
+            `Voice search for "${cleaned}" found ${matched.length} document${matched.length === 1 ? '' : 's'} — top match: ${matched[0].name}.`
+          );
+        } else {
+          setAiResponse(
+            `Voice search heard "${cleaned}", but no matching documents were found in your vault.`
+          );
+        }
+      }
+    };
+
+    recognition.onerror = (event) => {
+      setIsListening(false);
+      recognitionRef.current = null;
+      const msg = mapVoiceErrorMessage(event.error);
+      if (msg) showToast(msg);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      recognitionRef.current = null;
+    };
+
+    try {
+      recognitionRef.current = recognition;
+      setAiResponse(null);
+      setIsListening(true);
+      recognition.start();
+    } catch {
+      setIsListening(false);
+      recognitionRef.current = null;
+      showToast('Unable to start microphone voice search.');
+    }
   };
 
   const handleUploadDocument = async ({
@@ -251,6 +520,16 @@ export default function App() {
 
     await saveDocumentRecord(newDoc, file);
     setDocuments((prev) => [newDoc, ...prev]);
+    setNotifications((prev) => [
+      {
+        id: `notif-${Date.now()}`,
+        title: `${name} uploaded`,
+        detail: `Saved locally under ${category}.`,
+        time: 'Just now',
+        unread: true,
+      },
+      ...prev,
+    ]);
     setUploadModalOpen(false);
     showToast(`Saved "${name}" to local IndexedDB (${category})`);
   };
@@ -311,14 +590,15 @@ export default function App() {
     }
   };
 
-  const handleResetSampleVault = async () => {
+  const handleClearAllDocuments = async () => {
     try {
-      const restored = await resetSeedDocuments(INITIAL_DOCUMENTS);
-      setDocuments(restored);
+      await clearAllDocuments();
+      setDocuments([]);
+      setActiveDocument(null);
       handleClearFilters();
-      showToast('Restored 24 sample documents in local IndexedDB');
+      showToast('Removed all documents from local IndexedDB');
     } catch (err) {
-      showToast(err?.message || 'Failed to reset sample vault');
+      showToast(err?.message || 'Failed to clear vault documents');
     }
   };
 
@@ -326,10 +606,45 @@ export default function App() {
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
   };
 
+  if (authStatus === 'checking') {
+    return (
+      <div className="app-viewport">
+        <div className="app-shell">
+          <header className="dv-header">
+            <div className="dv-topbar" style={{ marginBottom: 0 }}>
+              <div className="dv-brand">
+                <span className="dv-logo-badge">
+                  <FolderLock size={17} strokeWidth={2} />
+                </span>
+                <span className="dv-brand-name">DocVault</span>
+              </div>
+            </div>
+          </header>
+          <main className="dv-main dv-auth-checking">
+            <Loader2 size={24} className="dv-spin" color="#2563eb" />
+            <p>Checking your DocVault session...</p>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  if (authStatus === 'unauthenticated') {
+    return (
+      <AuthPage
+        mode={authMode}
+        onSwitchMode={handleSwitchAuthMode}
+        onSubmitAuth={handleAuthSubmit}
+        sessionNotice={authNotice}
+      />
+    );
+  }
+
   return (
     <div className="app-viewport">
       <div className="app-shell">
         <Header
+          currentUser={currentUser}
           searchQuery={searchQuery}
           onSearchChange={(val) => {
             setSearchQuery(val);
@@ -341,10 +656,11 @@ export default function App() {
           notifications={notifications}
           onMarkNotificationsRead={handleMarkNotificationsRead}
           onLogoClick={() => {
-            setActiveTab('home');
+            handleSelectTab('home');
             handleClearFilters();
           }}
-          onProfileClick={() => setActiveTab('profile')}
+          onProfileClick={() => handleSelectTab('profile')}
+          onLogout={handleLogout}
         />
 
         <main className="dv-main">
@@ -485,7 +801,7 @@ export default function App() {
                 showAllDocuments={true}
                 showDetailedMeta={true}
                 actionLabel="Back to Home"
-                onHeaderAction={() => setActiveTab('home')}
+                onHeaderAction={() => handleSelectTab('home')}
                 onOpenDocument={setActiveDocument}
                 onDownloadDocument={handleDownloadDocument}
                 onToggleOrganized={handleToggleOrganized}
@@ -505,7 +821,7 @@ export default function App() {
                 <button
                   type="button"
                   className="dv-link-btn"
-                  onClick={() => setActiveTab('home')}
+                  onClick={() => handleSelectTab('home')}
                 >
                   Back to Home
                 </button>
@@ -567,18 +883,56 @@ export default function App() {
           {activeTab === 'profile' && (
             <section className="dv-section">
               <div className="dv-section-header">
-                <h2 className="dv-section-title">Vault Storage & Profile</h2>
+                <h2 className="dv-section-title">Account & Vault Storage</h2>
                 <button
                   type="button"
                   className="dv-link-btn"
-                  onClick={() => setActiveTab('home')}
+                  onClick={() => handleSelectTab('home')}
                 >
                   Back to Home
                 </button>
               </div>
+
+              <div className="dv-subview-card">
+                <div style={{ fontWeight: 700, fontSize: '15px', color: '#111827' }}>
+                  {currentUser?.name}
+                </div>
+                <div style={{ marginTop: '2px', fontSize: '12.5px', color: '#6b7280' }}>
+                  {currentUser?.email}
+                </div>
+                <div
+                  style={{
+                    marginTop: '10px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '12px',
+                    color: '#16a34a',
+                    fontWeight: 600,
+                  }}
+                >
+                  <ShieldCheck size={15} />
+                  Signed in with HttpOnly session cookie
+                </div>
+
+                <div style={{ marginTop: '14px' }}>
+                  <button
+                    type="button"
+                    className="dv-btn-danger"
+                    onClick={handleLogout}
+                    disabled={isLoggingOut}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <LogOut size={14} />
+                      {isLoggingOut ? 'Signing out...' : 'Log out'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
               <div className="dv-subview-card">
                 <div style={{ fontWeight: 700, fontSize: '15px' }}>
-                  DocVault Local Prototype
+                  Local Prototype Storage
                 </div>
                 <div
                   style={{
@@ -611,7 +965,8 @@ export default function App() {
                   <button
                     type="button"
                     className="dv-btn-secondary"
-                    onClick={handleResetSampleVault}
+                    onClick={handleClearAllDocuments}
+                    disabled={documents.length === 0}
                   >
                     <span
                       style={{
@@ -620,8 +975,8 @@ export default function App() {
                         gap: '6px',
                       }}
                     >
-                      <RotateCcw size={14} />
-                      Restore Sample Documents
+                      <Trash2 size={14} />
+                      Clear All Vault Documents
                     </span>
                   </button>
                 </div>
@@ -632,7 +987,7 @@ export default function App() {
 
         <BottomNav
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={handleSelectTab}
           onOpenUpload={() => setUploadModalOpen(true)}
         />
 

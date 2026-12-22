@@ -1130,6 +1130,150 @@ textarea {
   }
 }
 
+/* Task 3: Auth pages, account menu, and session check */
+.dv-auth-checking {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.dv-auth-main {
+  padding-top: 20px;
+  padding-bottom: 28px;
+}
+
+.dv-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #f1f5f9;
+  padding: 4px;
+  border-radius: 12px;
+  margin-bottom: 16px;
+}
+
+.dv-auth-tab {
+  height: 36px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.dv-auth-tab.is-active {
+  background: #ffffff;
+  color: var(--brand-blue);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.dv-auth-card {
+  background: #ffffff;
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.dv-auth-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.dv-auth-input-icon {
+  position: absolute;
+  left: 11px;
+  color: #9ca3af;
+  pointer-events: none;
+}
+
+.dv-input-with-icon {
+  padding-left: 34px;
+}
+
+.dv-input-with-toggle {
+  padding-right: 36px;
+}
+
+.dv-password-toggle {
+  position: absolute;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.dv-password-toggle:hover {
+  background: #f3f4f6;
+  color: var(--text-primary);
+}
+
+.dv-auth-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 4px;
+}
+
+.dv-auth-switch-copy {
+  margin: 16px 0 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.dv-account-popover {
+  position: absolute;
+  top: 40px;
+  right: 0;
+  width: 224px;
+  background: #ffffff;
+  color: var(--text-primary);
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18);
+  padding: 6px;
+  z-index: 40;
+}
+
+.dv-account-summary {
+  padding: 8px 10px 9px;
+  border-bottom: 1px solid #f3f4f6;
+  margin-bottom: 4px;
+}
+
+.dv-account-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dv-account-email {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (max-width: 440px) {
   .app-shell {
     max-width: 100%;

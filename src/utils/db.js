@@ -47,32 +47,49 @@ function awaitTransaction(tx) {
   });
 }
 
-export async function initAndLoadDocuments(seedDocuments) {
+const DEFAULT_SAMPLE_ID_REGEX = /^doc-(?:[1-9]|1\d|2[0-4])$/;
+
+function isDefaultSeededDoc(doc) {
+  if (!doc) return false;
+  if (doc.hasLocalFile) return false;
+  return Boolean(doc.isSample || DEFAULT_SAMPLE_ID_REGEX.test(doc.id));
+}
+
+export async function initAndLoadDocuments() {
   const db = await openDatabase();
   try {
     const checkTx = db.transaction([META_STORE, DOCUMENTS_STORE], 'readonly');
-    const seededMeta = await runRequest(
-      checkTx.objectStore(META_STORE).get('seeded')
+    const cleanupMeta = await runRequest(
+      checkTx.objectStore(META_STORE).get('default_docs_removed_v1')
     );
     const existingDocs = await runRequest(
       checkTx.objectStore(DOCUMENTS_STORE).getAll()
     );
     await awaitTransaction(checkTx);
 
-    if (!seededMeta) {
-      const seedTx = db.transaction([DOCUMENTS_STORE, META_STORE], 'readwrite');
-      const docStore = seedTx.objectStore(DOCUMENTS_STORE);
-      const baseTime = Date.now();
-      const seededRecords = seedDocuments.map((doc, index) => ({
-        ...doc,
-        createdAt: doc.createdAt || baseTime - index * 1000,
-      }));
-      for (const doc of seededRecords) {
-        docStore.put(doc);
+    if (!cleanupMeta) {
+      const sampleIdsToRemove = existingDocs
+        .filter(isDefaultSeededDoc)
+        .map((doc) => doc.id);
+
+      const cleanTx = db.transaction(
+        [DOCUMENTS_STORE, FILES_STORE, META_STORE],
+        'readwrite'
+      );
+      const docStore = cleanTx.objectStore(DOCUMENTS_STORE);
+      const fileStore = cleanTx.objectStore(FILES_STORE);
+      for (const id of sampleIdsToRemove) {
+        docStore.delete(id);
+        fileStore.delete(id);
       }
-      seedTx.objectStore(META_STORE).put({ key: 'seeded', value: true });
-      await awaitTransaction(seedTx);
-      return seededRecords;
+      cleanTx
+        .objectStore(META_STORE)
+        .put({ key: 'default_docs_removed_v1', value: true });
+      await awaitTransaction(cleanTx);
+
+      return existingDocs
+        .filter((doc) => !isDefaultSeededDoc(doc))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     }
 
     return existingDocs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -135,7 +152,7 @@ export async function deleteDocumentRecord(docId) {
   }
 }
 
-export async function resetSeedDocuments(seedDocuments) {
+export async function clearAllDocuments() {
   const db = await openDatabase();
   try {
     const tx = db.transaction(
@@ -144,18 +161,11 @@ export async function resetSeedDocuments(seedDocuments) {
     );
     tx.objectStore(DOCUMENTS_STORE).clear();
     tx.objectStore(FILES_STORE).clear();
-    const baseTime = Date.now();
-    const seededRecords = seedDocuments.map((doc, index) => ({
-      ...doc,
-      createdAt: baseTime - index * 1000,
-    }));
-    const docStore = tx.objectStore(DOCUMENTS_STORE);
-    for (const doc of seededRecords) {
-      docStore.put(doc);
-    }
-    tx.objectStore(META_STORE).put({ key: 'seeded', value: true });
+    tx.objectStore(META_STORE).put({
+      key: 'default_docs_removed_v1',
+      value: true,
+    });
     await awaitTransaction(tx);
-    return seededRecords;
   } finally {
     db.close();
   }

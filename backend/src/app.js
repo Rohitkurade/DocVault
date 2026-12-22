@@ -5,6 +5,7 @@ import { env } from './config/env.js';
 import authRoutes from './routes/authRoutes.js';
 import vaultRoutes from './routes/vaultRoutes.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { csrfProtection, issueCsrfToken } from './middleware/csrfMiddleware.js';
 
 export function createApp() {
   const app = express();
@@ -23,11 +24,13 @@ export function createApp() {
 
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
+  app.use(issueCsrfToken);
 
   app.get('/api/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
 
+  app.use(csrfProtection);
   app.use('/api/auth', authRoutes);
   app.use('/api/vault', vaultRoutes);
 

@@ -3,13 +3,16 @@ import {
   Bell,
   CircleUserRound,
   FolderLock,
+  LogOut,
   Mic,
   Search,
   Sparkles,
+  User,
   X,
 } from 'lucide-react';
 
 export default function Header({
+  currentUser,
   searchQuery,
   onSearchChange,
   onSearchSubmit,
@@ -19,16 +22,19 @@ export default function Header({
   onMarkNotificationsRead,
   onLogoClick,
   onProfileClick,
+  onLogout,
 }) {
   const [notifOpen, setNotifOpen] = useState(false);
-  const notifRef = useRef(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const actionsRef = useRef(null);
 
   const unreadCount = notifications.filter((n) => n.unread).length;
 
   useEffect(() => {
     const handleOutsideClick = (event) => {
-      if (notifRef.current && !notifRef.current.contains(event.target)) {
+      if (actionsRef.current && !actionsRef.current.contains(event.target)) {
         setNotifOpen(false);
+        setAccountOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -38,9 +44,15 @@ export default function Header({
   const handleToggleNotifications = () => {
     const nextOpen = !notifOpen;
     setNotifOpen(nextOpen);
+    setAccountOpen(false);
     if (nextOpen && unreadCount > 0) {
       onMarkNotificationsRead();
     }
+  };
+
+  const handleToggleAccount = () => {
+    setAccountOpen((prev) => !prev);
+    setNotifOpen(false);
   };
 
   const handleFormSubmit = (e) => {
@@ -63,7 +75,7 @@ export default function Header({
           <span className="dv-brand-name">DocVault</span>
         </button>
 
-        <div className="dv-topbar-actions" ref={notifRef}>
+        <div className="dv-topbar-actions" ref={actionsRef}>
           <button
             type="button"
             className="dv-header-icon-btn"
@@ -77,8 +89,8 @@ export default function Header({
           <button
             type="button"
             className="dv-header-icon-btn"
-            aria-label="Account profile"
-            onClick={onProfileClick}
+            aria-label="Account menu"
+            onClick={handleToggleAccount}
           >
             <CircleUserRound size={19} strokeWidth={1.75} />
           </button>
@@ -95,14 +107,59 @@ export default function Header({
                   Close
                 </button>
               </div>
-              {notifications.map((item) => (
-                <div key={item.id} className="dv-notif-item">
-                  <div className="dv-notif-title">{item.title}</div>
-                  <div className="dv-notif-detail">
-                    {item.detail} · {item.time}
+              {notifications.length === 0 ? (
+                <div className="dv-notif-item">
+                  <div className="dv-notif-detail" style={{ marginTop: 0 }}>
+                    No notifications yet.
                   </div>
                 </div>
-              ))}
+              ) : (
+                notifications.map((item) => (
+                  <div key={item.id} className="dv-notif-item">
+                    <div className="dv-notif-title">{item.title}</div>
+                    <div className="dv-notif-detail">
+                      {item.detail} · {item.time}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {accountOpen && (
+            <div className="dv-account-popover" role="menu" aria-label="Account options">
+              <div className="dv-account-summary">
+                <div className="dv-account-name">
+                  {currentUser?.name || 'DocVault User'}
+                </div>
+                <div className="dv-account-email">
+                  {currentUser?.email || ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="dv-dropdown-item"
+                role="menuitem"
+                onClick={() => {
+                  setAccountOpen(false);
+                  onProfileClick();
+                }}
+              >
+                <User size={14} />
+                <span>Vault Profile</span>
+              </button>
+              <button
+                type="button"
+                className="dv-dropdown-item danger"
+                role="menuitem"
+                onClick={() => {
+                  setAccountOpen(false);
+                  onLogout();
+                }}
+              >
+                <LogOut size={14} />
+                <span>Log out</span>
+              </button>
             </div>
           )}
         </div>
@@ -142,7 +199,7 @@ export default function Header({
           {isListening ? (
             <span className="dv-ai-hint">
               <Sparkles size={13} />
-              Listening for voice query...
+              Listening... speak a document name
             </span>
           ) : searchQuery.trim().length > 0 ? (
             <span className="dv-ai-hint">
@@ -157,8 +214,8 @@ export default function Header({
             type="button"
             className={`dv-mic-btn ${isListening ? 'is-listening' : ''}`}
             onClick={onMicClick}
-            aria-label="Voice search placeholder"
-            title="Voice input (placeholder)"
+            aria-label={isListening ? 'Stop voice search' : 'Search documents by voice'}
+            title={isListening ? 'Stop listening' : 'Search documents by voice'}
           >
             <Mic size={16} strokeWidth={2} />
           </button>
